@@ -1,11 +1,18 @@
 package com.fathzer.sync4j.eventually;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,12 +45,12 @@ class EventuallyConsistentFileProviderTest {
         provider.close();
     }
 
-    private void waitForConsistency() throws InterruptedException {
-        Thread.sleep(CONSISTENCY_DELAY_MS + 50);
+    private void waitUntil(Callable<Boolean> condition) {
+        await().atMost(Duration.ofSeconds(2)).until(condition);
     }
 
     @Test
-    void testFolderCreationEventualConsistency() throws IOException, InterruptedException {
+    void testFolderCreationEventualConsistency() throws IOException {
         // Get root folder
         Folder root = provider.get(MemoryFileProvider.ROOT_PATH).asFolder();
         
@@ -61,7 +68,7 @@ class EventuallyConsistentFileProviderTest {
         assertThrows(IOException.class, folder::list, "Should throw IOException when listing non-visible folder");
         
         // Wait for consistency delay to pass
-        waitForConsistency();
+        waitUntil(folder::exists);
         
         // After the delay, the folder should be visible
         assertTrue(folder.exists(), "Folder should exist after consistency delay");
@@ -75,7 +82,7 @@ class EventuallyConsistentFileProviderTest {
     }
     
     @Test
-    void testFileCreationEventualConsistency() throws IOException, InterruptedException {
+    void testFileCreationEventualConsistency() throws IOException {
         // Get root folder
         Folder root = provider.get(MemoryFileProvider.ROOT_PATH).asFolder();
         
@@ -97,7 +104,7 @@ class EventuallyConsistentFileProviderTest {
         assertThrows(IOException.class, file::getInputStream, "Should throw IOException when getting input stream of non-visible file");
         
         // Wait for consistency delay to pass
-        waitForConsistency();
+        waitUntil(() -> provider.get("/test.txt").exists());
         
         // After the delay, the file should be visible
         Entry fileEntryAfter = provider.get("/test.txt");
@@ -114,7 +121,7 @@ class EventuallyConsistentFileProviderTest {
     }
     
     @Test
-    void testNestedFolderCreation() throws IOException, InterruptedException {
+    void testNestedFolderCreation() throws IOException {
         // Get root folder
         Folder root = provider.get(MemoryFileProvider.ROOT_PATH).asFolder();
         
@@ -122,7 +129,7 @@ class EventuallyConsistentFileProviderTest {
         Folder folder1 = root.mkdir("folder1");
         
         // Wait for it to become visible
-        waitForConsistency();
+        waitUntil(folder1::exists);
         
         // Now create a subfolder
         Folder folder2 = folder1.mkdir("folder2");
@@ -134,7 +141,7 @@ class EventuallyConsistentFileProviderTest {
         assertEquals(0, folder1.list().size(), "Parent folder should not list the newly created subfolder");
         
         // Wait for consistency
-        waitForConsistency();
+        waitUntil(folder2::exists);
         
         // Now folder2 should be visible
         assertTrue(folder2.exists(), "Subfolder should exist after consistency delay");
@@ -150,7 +157,7 @@ class EventuallyConsistentFileProviderTest {
     }
 
     @Test
-    void testMkdirIsIdempotentAndCreatorCanWrite() throws IOException, InterruptedException {
+    void testMkdirIsIdempotentAndCreatorCanWrite() throws IOException {
         provider.close();
         provider = new EventuallyConsistentProvider(new MemoryFileProvider(), CONSISTENCY_DELAY_MS, true);
         Folder root = provider.get(MemoryFileProvider.ROOT_PATH).asFolder();
@@ -161,7 +168,7 @@ class EventuallyConsistentFileProviderTest {
         assertDoesNotThrow(() -> folder.mkdir("child"));
         assertDoesNotThrow(() -> folder.copy("file.txt", AbstractFileProviderTest.createMockFile("Hello"), null));
 
-        waitForConsistency();
+        waitUntil(folder::exists);
         assertTrue(folder.exists());
 
         // A second mkdir on a visible folder does not make it invisible again
@@ -209,6 +216,44 @@ class EventuallyConsistentFileProviderTest {
     }
 
     @Test
+    void testFailedDeletionDoesNotBreakLaterDeletions() throws IOException {
+        final List<LogRecord> logs = new CopyOnWriteArrayList<>();
+        final Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord log) {
+                logs.add(log);
+            }
+            @Override
+            public void flush() {
+                // Nothing to flush
+            }
+            @Override
+            public void close() {
+                // Nothing to close
+            }
+        };
+        final Logger logger = Logger.getLogger(EventuallyConsistentProvider.class.getName());
+        logger.addHandler(handler);
+        try {
+            Folder root = provider.get(MemoryFileProvider.ROOT_PATH).asFolder();
+            File first = root.copy("first.txt", AbstractFileProviderTest.createMockFile("Hello"), null);
+            File second = root.copy("second.txt", AbstractFileProviderTest.createMockFile("Hello"), null);
+            await().atMost(Duration.ofSeconds(2)).until(second::exists);
+
+            // The deferred deletion fails because the provider became read-only in the meantime
+            first.delete();
+            provider.setReadOnly(true);
+            await().atMost(Duration.ofSeconds(2)).until(() -> !logs.isEmpty());
+
+            provider.setReadOnly(false);
+            second.delete();
+            await().atMost(Duration.ofSeconds(2)).until(() -> !second.exists());
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
+    @Test
     void testRootDeletionFails() throws IOException {
         // Get root folder
         Folder root = provider.get(MemoryFileProvider.ROOT_PATH).asFolder();
@@ -218,7 +263,7 @@ class EventuallyConsistentFileProviderTest {
     }
 
     @Test
-    void testDelete() throws IOException, InterruptedException {
+    void testDelete() throws IOException {
         // Get root folder
         Folder root = provider.get(MemoryFileProvider.ROOT_PATH).asFolder();
 
@@ -226,7 +271,7 @@ class EventuallyConsistentFileProviderTest {
         Folder folder1 = root.mkdir("folder1");
         
         // Wait for it to become visible
-        waitForConsistency();
+        waitUntil(folder1::exists);
         
         // Delete the folder
         folder1.delete();
@@ -235,7 +280,7 @@ class EventuallyConsistentFileProviderTest {
         assertTrue(root.list().stream().anyMatch(e -> e.getName().equals("folder1")), "Folder should still be in root.list() immediately after deletion");
         
         // Wait for it to become invisible
-        waitForConsistency();
+        waitUntil(() -> root.list().stream().noneMatch(e -> e.getName().equals("folder1")));
         
         // Verify it's gone
         assertFalse(root.list().stream().anyMatch(e -> e.getName().equals("folder1")), "Folder should not be in root.list() after deletion and consistency reached");

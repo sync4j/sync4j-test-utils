@@ -20,7 +20,8 @@ class AbstractECFileProviderTestTest extends AbstractFileProviderTest {
     private MemoryFileProvider underlyingProvider = new MemoryFileProvider();
 
     @Override
-    protected FileProvider createFileProvider(TestInfo testInfo) throws IOException {
+    // False positive: the parameter is imposed by the overridden method AbstractFileProviderTest.createFileProvider
+    protected FileProvider createFileProvider(@SuppressWarnings("java:S2924") TestInfo testInfo) throws IOException {
         return new EventuallyConsistentProvider(underlyingProvider, 150);
     }
 

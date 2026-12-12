@@ -14,6 +14,7 @@ import java.lang.annotation.Target;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.time.Duration;
+import java.util.UUID;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -176,20 +177,15 @@ public abstract class AbstractFileProviderTest {
 
     /**
      * Returns a missing entry.
-     * <br>By default, this method returns a missing entry using {@link #provider}'s methods to find a missing under the root and named "<i>prefix</i>/missingX" where X is a number &lt; 100.
+     * <br>By default, this method returns an entry of {@link #provider} named "<i>prefix</i>/missing-X", where X is a random UUID.
+     * As such an entry was never created, it is missing even on an eventually consistent provider.
      * @param prefix the prefix of the entry (a folder path). Empty for root folder. The folder can exist or not and will not be created.
      * @return the entry
-     * @throws IOException if an I/O error occurs (for instance if we can't find a missing entry)
+     * @throws IOException if an I/O error occurs
      */
     protected Entry getMissingEntry(String prefix) throws IOException {
-        //FIXME: Be aware of eventual consistency
-        for (int i = 0; i < 100; i++) {
-            Entry entry = provider.get(prefix + "/missing" + i);
-            if (!entry.exists()) {
-                return entry;
-            }
-        }
-        throw new IOException("Not able to find a missing entry named /" + prefix + "/missingX where X is a < 100");
+        // A new name each time: an already used one could be the name of an entry that exists but is not visible yet
+        return provider.get(prefix + "/missing-" + UUID.randomUUID());
     }
 
     /**
