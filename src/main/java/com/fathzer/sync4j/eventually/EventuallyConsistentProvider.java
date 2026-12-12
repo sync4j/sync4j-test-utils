@@ -46,6 +46,7 @@ import jakarta.annotation.Nonnull;
  */
 public class EventuallyConsistentProvider implements FileProvider {
     private static final Timer TIMER = new Timer("EventuallyConsistentProvider", true);
+    private static final System.Logger LOGGER = System.getLogger(EventuallyConsistentProvider.class.getName());
     
     private final long consistencyDelayMs;
     private final boolean sessionConsistent;
@@ -216,8 +217,9 @@ public class EventuallyConsistentProvider implements FileProvider {
             public void run() {
                 try {
                     runnable.run();
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
+                } catch (IOException | RuntimeException e) {
+                    // An exception thrown by a task kills the timer thread, which is shared by all the instances
+                    LOGGER.log(System.Logger.Level.WARNING, "A deferred deletion failed", e);
                 }
             }
         };
